@@ -250,6 +250,58 @@ describe("withBunSyncChannelFds", () => {
       ),
     ).toThrow("could not start the checker process (/nonexistent/tskm-checker)")
   })
+
+  // Outside Bun the shim has nothing to do: Node already exposes the handle fds. The
+  // function must pass the callback straight through without touching the fd table (so a
+  // missing table is not an error here) or patching spawn.
+  it("is a no-op outside Bun, without consulting the fd table or patching spawn", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process.versions, "bun")
+    const original = childProcessPrototype().spawn
+    try {
+      Object.defineProperty(process.versions, "bun", {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      })
+      // Missing dirs would throw "neither" if the table were consulted; it must not be.
+      const result = withBunSyncChannelFds(() => 42, { procFdDir: NO_TABLE, devFdDir: NO_TABLE })
+      expect(result).toBe(42)
+      expect(childProcessPrototype().spawn).toBe(original)
+    } finally {
+      if (descriptor !== undefined) {
+        Object.defineProperty(process.versions, "bun", descriptor)
+      }
+    }
+  })
+})
+
+describe("FdTable.setBlocking", () => {
+  // fcntl(F_GETFL) on a closed descriptor fails with -1, and the docstring promises the
+  // channel still works when the switch does not take: the switch must swallow that failure
+  // rather than throw. The /dev/fd table uses the variadic fcntl path.
+  it.skipIf(!isBunPosix)("tolerates a bad fd under the /dev/fd (variadic) path", () => {
+    const table = selectFdTable(FALLBACK)
+    if (table?.setBlocking === undefined) {
+      throw new Error("expected the /dev/fd table with setBlocking")
+    }
+    const fd = closedFd()
+    expect(() => table.setBlocking?.(fd, false)).not.toThrow()
+    expect(() => table.setBlocking?.(fd, true)).not.toThrow()
+  })
+
+  // The procfs table uses the three-argument fcntl path. Same promise, same bad fd.
+  it.skipIf(!isBunPosix || !existsSync(DEFAULT_FD_DIRS.procFdDir))(
+    "tolerates a bad fd under the procfs (three-argument) path",
+    () => {
+      const table = selectFdTable(DEFAULT_FD_DIRS)
+      if (table?.setBlocking === undefined) {
+        throw new Error("expected the procfs table with setBlocking")
+      }
+      const fd = closedFd()
+      expect(() => table.setBlocking?.(fd, false)).not.toThrow()
+      expect(() => table.setBlocking?.(fd, true)).not.toThrow()
+    },
+  )
 })
 
 interface PipeHandleLike {
@@ -286,6 +338,13 @@ function fifoFd(): number {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+// A descriptor that is opened and immediately closed, so any fcntl on it fails with EBADF.
+function closedFd(): number {
+  const fd = openSync("/dev/null", "r")
+  closeSync(fd)
+  return fd
 }
 
 function regularFileFd(): number {

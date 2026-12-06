@@ -228,6 +228,17 @@ describe("schemaToJsonSchemaViaAdapter — non-finite numbers in vendor schemas"
       expect(bounded.schema).toMatchObject({ minimum: 0, maximum: 9 })
   })
 
+  it("converts a zod enum, whose members the non-finite guard inspects and accepts", async () => {
+    // The guard reads a zod `enum`'s members (none can be a non-finite number) before the
+    // native converter runs; a plain string enum must pass through and convert unchanged.
+    const outcome = await schemaToJsonSchemaViaAdapter(
+      z.enum(["a", "b"]),
+      ctx({ rootName: "Kind" }),
+    )
+    expect(outcome.kind).toBe("converted")
+    if (outcome.kind === "converted") expect(outcome.schema).toMatchObject({ enum: ["a", "b"] })
+  })
+
   it("rejects a valibot literal(Infinity), also nested in an object, and a picklist with NaN", async () => {
     const literal = await schemaToJsonSchemaViaAdapter(
       v.literal(Number.POSITIVE_INFINITY),

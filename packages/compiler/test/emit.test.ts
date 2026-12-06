@@ -6,6 +6,8 @@ import {
   emitSidecar,
   reindentType,
   renderSidecar,
+  renderStaticJsonSchemaConsts,
+  type SidecarJsonSchemaBinding,
   sidecarPath,
 } from "../src/emit.ts"
 import type { ResolvedSchema } from "../src/resolve.ts"
@@ -339,5 +341,38 @@ describe("static JSON Schema literals", () => {
   it("leaves a type-only sidecar unchanged when no documents are passed", () => {
     const resolved = [{ typeName: "User", typeString: "string" }]
     expect(renderSidecar(resolved)).toBe(renderSidecar(resolved, { staticJsonSchema: [] }))
+  })
+})
+
+describe("renderStaticJsonSchemaConsts — bindings that produce no const", () => {
+  const schemaSide = { "draft-2020-12": { output: { type: "string" } } } as const
+
+  it("skips a binding whose export name is not a valid identifier", () => {
+    const bindings: SidecarJsonSchemaBinding[] = [{ exportName: "1nvalid-name", docs: schemaSide }]
+    // A non-identifier would make `export const <name>JsonSchema` a syntax error, so the
+    // binding is dropped entirely rather than emitted as broken code.
+    expect(renderStaticJsonSchemaConsts(bindings, false)).toBe("")
+  })
+
+  it("skips a binding whose docs carry no input or output cell", () => {
+    // `hasJsonSchemaCell` is false for a docs object with only empty/undefined sides, so
+    // nothing is emitted for it — there is no document to inline.
+    const bindings: SidecarJsonSchemaBinding[] = [
+      { exportName: "userSchema", docs: {} },
+      { exportName: "altSchema", docs: { "draft-07": {} } },
+    ]
+    expect(renderStaticJsonSchemaConsts(bindings, false)).toBe("")
+  })
+
+  it("emits only the valid bindings when mixed with skipped ones", () => {
+    const bindings: SidecarJsonSchemaBinding[] = [
+      { exportName: "bad name", docs: schemaSide },
+      { exportName: "okSchema", docs: schemaSide },
+      { exportName: "emptySchema", docs: {} },
+    ]
+    const out = renderStaticJsonSchemaConsts(bindings, false)
+    expect(out).toContain("export const okSchemaJsonSchema = ")
+    expect(out).not.toContain("okSchema name")
+    expect(out).not.toContain("emptySchemaJsonSchema")
   })
 })

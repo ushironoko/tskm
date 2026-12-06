@@ -345,3 +345,55 @@ describe("jsonSchemaOutputPath — outDir vs default and nested paths", () => {
     )
   })
 })
+
+describe("walkSchema — more malformed nodes are errors, not silent placeholders", () => {
+  it("a picklist whose options is not an array is an error", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "picklist", options: "nope" },
+      { rootName: "Pick" },
+    )
+    expect(r.errors).toEqual([
+      'Pick: cannot convert schema type "picklist" to JSON Schema: options is not an array.',
+    ])
+    expect(r.schema).toEqual({})
+  })
+
+  it("an array whose item is not a schema object is an error", () => {
+    const r = schemaToJsonSchema({ kind: "schema", type: "array", item: 42 }, { rootName: "List" })
+    expect(r.errors).toEqual([
+      'List: cannot convert schema type "array" to JSON Schema: item is not a schema.',
+    ])
+    expect(r.schema).toEqual({})
+  })
+
+  it("a record whose value is not a schema object is an error", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "record", value: "nope" },
+      { rootName: "Dict" },
+    )
+    expect(r.errors).toEqual([
+      'Dict: cannot convert schema type "record" to JSON Schema: value is not a schema.',
+    ])
+    expect(r.schema).toEqual({})
+  })
+
+  it("a discriminatedUnion whose options is not an array is an error", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "discriminated_union", options: undefined },
+      { rootName: "Tagged" },
+    )
+    expect(r.errors).toEqual([
+      'Tagged: cannot convert schema type "discriminated_union" to JSON Schema: options is not an array.',
+    ])
+    expect(r.schema).toEqual({})
+  })
+
+  it("a pipe whose base is not a schema object is an error", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "string", pipe: [42, v("min_length", { requirement: 1 })] },
+      { rootName: "Piped" },
+    )
+    expect(r.errors).toEqual(["Piped: cannot convert a pipe whose base is not a schema object."])
+    expect(r.schema).toEqual({})
+  })
+})

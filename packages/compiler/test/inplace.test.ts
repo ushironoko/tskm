@@ -189,6 +189,31 @@ describe("collectInplaceTargets", () => {
     expect(targets.length).toBe(1)
     expect(targets[0]?.typeName).toBe("User")
   })
+
+  it("dedupes two aliases that declare the same typeName, keeping the first", () => {
+    // Two discovered aliases resolving to the same type name (e.g. `export const aSchema`
+    // plus `export type A = Infer<typeof aSchema>` on the same binding) must collapse to a
+    // single target; the first in discovery order wins.
+    const first: DiscoveredSchema = {
+      name: "userSchema",
+      typeName: "User",
+      origin: "alias",
+      recursive: false,
+      capability: tskmCapability(false),
+    }
+    const second: DiscoveredSchema = {
+      name: "userSchemaAlias",
+      typeName: "User",
+      origin: "alias",
+      recursive: false,
+      capability: tskmCapability(false),
+    }
+
+    const { targets, diagnostics } = collectInplaceTargets("", [first, second])
+    expect(diagnostics).toEqual([])
+    expect(targets.length).toBe(1)
+    expect(targets[0]?.name).toBe("userSchema")
+  })
 })
 
 describe("collectInplaceTargets — structural sentinel validation", () => {
@@ -405,5 +430,30 @@ describe("emitInplace — unlocatable target", () => {
     expect(result.changed).toBe(false)
     expect(result.content).toBe(source)
     expect(result.diagnostics.some((d) => d.includes("Ghost"))).toBe(true)
+  })
+})
+
+describe("emitInplace — an Infer marker for a type that already has a sentinel region", () => {
+  it("leaves the stray Infer marker untouched; the existing sentinel region wins", () => {
+    // A file carrying BOTH a sentinel block for `User` and a loose `Infer<...>` marker for the
+    // same type: the sentinel already owns the name, so the marker is not converted into a
+    // second (conflicting) block — it is skipped as already taken.
+    const hash = expectedHash("{ id: string }", "userSchema", "User")
+    const source = [
+      `// @tskm-gen User from userSchema #${hash}`,
+      "export type User = { id: string }",
+      "// @tskm-end User",
+      "export type User = Infer<typeof userSchema>",
+    ].join("\n")
+    const file = tmpFile("taken.ts", source)
+
+    const result = emitInplace(file, source, [{ typeName: "User", typeString: "{ id: string }" }], {
+      version: VERSION,
+    })
+
+    // The sentinel is current and the stray marker is skipped, so nothing is rewritten.
+    expect(result.changed).toBe(false)
+    expect(result.content).toContain("export type User = Infer<typeof userSchema>")
+    expect(result.content.match(/@tskm-gen User/g)?.length).toBe(1)
   })
 })

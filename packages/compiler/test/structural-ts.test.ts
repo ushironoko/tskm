@@ -476,3 +476,57 @@ describe("schemaToTypeString — keyed record (#19)", () => {
     ).toBe('{ [K in "a" | "b"]?: number }')
   })
 })
+
+describe("schemaToTypeString — empty composites degrade to `never`", () => {
+  // A picklist/union/discriminatedUnion with no members has no inhabitant, so its
+  // structural type is `never` (TS's empty-union identity), not an empty `|` join.
+  it("an empty picklist is `never`", () => {
+    expect(walk(s.picklist([])).typeString).toBe("never")
+  })
+
+  it("an empty union is `never`", () => {
+    expect(walk(s.union([])).typeString).toBe("never")
+  })
+
+  it("an empty discriminatedUnion is `never`", () => {
+    expect(walk({ kind: "schema", type: "discriminated_union", options: [] }).typeString).toBe(
+      "never",
+    )
+  })
+})
+
+describe("schemaToTypeString — non-checker object spelling", () => {
+  // With `checkerSpelling: false` the object body is the compact walker form: fields joined
+  // by "; " with no trailing separator, and an empty object is still `{}`.
+  const walkWalkerForm = (schema: unknown) =>
+    schemaToTypeString(schema, {
+      rootName: "Root",
+      typeNames: new Map<object, string>(),
+      checkerSpelling: false,
+    })
+
+  it("renders a populated object without the checker's trailing separator", () => {
+    expect(walkWalkerForm(s.object({ id: s.string(), n: s.number() })).typeString).toBe(
+      "{ id: string; n: number }",
+    )
+  })
+
+  it("renders an empty object as `{}`", () => {
+    expect(walkWalkerForm(s.object({})).typeString).toBe("{}")
+  })
+})
+
+describe("schemaToTypeString — pipe item edge cases", () => {
+  it("skips a non-object pipe item and keeps the base type", () => {
+    // A pipe whose item list carries a non-object (e.g. a stray primitive) is tolerated:
+    // the item is skipped and the accumulated base type is unchanged.
+    const schema = { ...s.string(), pipe: [s.string(), 42] }
+    expect(walk(schema).typeString).toBe("string")
+  })
+
+  it("treats an escaped character inside a rendered string literal as opaque", () => {
+    // `parenthesizeIfCompound` scans the array item's rendered text; a backslash escape
+    // inside the quoted literal must be skipped as a two-char unit, not parsed as syntax.
+    expect(walk(s.array(s.literal("a\\b"))).typeString).toBe('"a\\\\b"[]')
+  })
+})

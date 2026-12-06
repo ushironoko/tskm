@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { main } from "../src/cli-core.ts"
@@ -192,6 +193,111 @@ describe("cli-core main() — real command execution", () => {
       )
     } finally {
       rmSync(srcDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it("`gen` reports `no types generated` when the project has no schema sources", async () => {
+    const emptyRoot = mkdtempSync(join(tmpdir(), "tskm-gen-empty-"))
+    try {
+      mkdirSync(join(emptyRoot, "src"), { recursive: true })
+      writeFileSync(
+        join(emptyRoot, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { noEmit: true }, include: ["src"] }),
+      )
+      install(["gen", "--root", emptyRoot])
+      await main()
+      expect(stdout).toContain("tskm: no types generated.")
+      expect(process.exitCode).toBe(0)
+    } finally {
+      rmSync(emptyRoot, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it("`gen` with static JSON Schema reports conversion errors on stderr and exits 1", async () => {
+    // A bigint has no JSON representation, so `jsonSchema.emit: "standard"` fails to produce a
+    // static document for it. gen surfaces the error on stderr, sets exit 1, and still writes
+    // the type sidecar (the error is scoped to the JSON Schema literals, not the type).
+    const corePath = fileURLToPath(new URL("../../tskm/src/index.ts", import.meta.url))
+    const staticRoot = mkdtempSync(join(tmpdir(), "tskm-gen-static-"))
+    try {
+      mkdirSync(join(staticRoot, "src"), { recursive: true })
+      writeFileSync(
+        join(staticRoot, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            target: "esnext",
+            module: "esnext",
+            moduleResolution: "bundler",
+            allowImportingTsExtensions: true,
+            strict: true,
+            skipLibCheck: true,
+            noEmit: true,
+            baseUrl: ".",
+            paths: { "@tskm/core": [corePath] },
+          },
+          include: ["src"],
+        }),
+      )
+      writeFileSync(
+        join(staticRoot, "tskm.config.ts"),
+        'export default { jsonSchema: { emit: "standard" } }\n',
+      )
+      writeFileSync(
+        join(staticRoot, "src", "money.schema.ts"),
+        'import { bigint, object } from "@tskm/core"\nexport const moneySchema = object({ amount: bigint() })\n',
+      )
+      install(["gen", "--root", staticRoot])
+      await main()
+      expect(process.exitCode).toBe(1)
+      expect(stderr).toContain("tskm: gen failed with")
+      expect(stderr).toContain("static JSON Schema error")
+    } finally {
+      rmSync(staticRoot, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it("`watch` generates once, announces it is watching, and a SIGINT closes the session", async () => {
+    const savedOn = process.on.bind(process)
+    const savedProcExit = process.exit.bind(process)
+    const handlers: Record<string, (() => void) | undefined> = {}
+    let exitCalled = -1
+    // Capture the signal handlers runWatch installs WITHOUT registering real ones, and
+    // neutralize process.exit so the stop path can run inside the test runner.
+    process.on = ((event: string, handler: () => void) => {
+      if (event === "SIGINT" || event === "SIGTERM") handlers[event] = handler
+      return process
+    }) as unknown as typeof process.on
+    process.exit = ((code?: number) => {
+      exitCalled = code ?? 0
+    }) as unknown as typeof process.exit
+
+    const waitFor = async (cond: () => boolean, ms = 40_000): Promise<void> => {
+      const start = Date.now()
+      while (!cond()) {
+        if (Date.now() - start > ms) throw new Error("timed out waiting for watch condition")
+        await new Promise((r) => setTimeout(r, 20))
+      }
+    }
+
+    try {
+      install(["watch", "--root", fixtureRoot])
+      // runWatch awaits a never-settling promise to stay alive, so it never resolves —
+      // drive it without awaiting and observe its side effects instead.
+      void main()
+      await waitFor(() => stdout.includes("watching for changes"))
+      // The initial full generate ran through the onGenerate reporter and the sidecar landed.
+      expect(existsSync(sidecar)).toBe(true)
+      expect(stdout).toContain("account.schema.gen.ts")
+      expect(handlers.SIGINT).toBeDefined()
+      expect(handlers.SIGTERM).toBeDefined()
+
+      // SIGINT tears down the watcher/session and then exits 0.
+      handlers.SIGINT?.()
+      await waitFor(() => exitCalled !== -1)
+      expect(exitCalled).toBe(0)
+    } finally {
+      process.on = savedOn
+      process.exit = savedProcExit
     }
   }, 60_000)
 })

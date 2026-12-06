@@ -216,6 +216,33 @@ describe("Standard JSON Schema — representable schemas", () => {
     expect(output(lazy(() => string()))).toEqual({ type: "string" })
   })
 
+  it("hoists a cycle once and $refs it from every position that shares the schema", () => {
+    // The same recursive schema object used in two sibling properties must be hoisted to a
+    // single $def; the second position re-encounters the already-named schema and emits a $ref
+    // rather than re-walking (and re-hoisting) it.
+    const node = recursive((self) => object({ children: array(self) }))
+    const result = output(object({ a: node, b: node })) as {
+      properties: { a: unknown; b: unknown }
+      $defs: Record<string, unknown>
+    }
+    expect(Object.keys(result.$defs)).toEqual(["recursive"])
+    expect(result.properties.a).toEqual({ $ref: "#/$defs/recursive" })
+    expect(result.properties.b).toEqual({ $ref: "#/$defs/recursive" })
+  })
+
+  it("disambiguates $def names when two distinct cycles share the default base name", () => {
+    // Two different recursive schemas both default to the base name "recursive"; the second
+    // must be renamed (recursive_2) so the cycles keep separate $defs instead of colliding.
+    const a = recursive((self) => object({ a: array(self) }))
+    const b = recursive((self) => object({ b: array(self) }))
+    const result = output(object({ first: a, second: b })) as {
+      properties: { first: { $ref: string }; second: { $ref: string } }
+      $defs: Record<string, unknown>
+    }
+    expect(new Set([result.properties.first.$ref, result.properties.second.$ref]).size).toBe(2)
+    expect(Object.keys(result.$defs).sort()).toEqual(["recursive", "recursive_2"])
+  })
+
   it("names a hoisted cycle from libraryOptions.name", () => {
     const category = recursive((self) => object({ name: string(), children: array(self) }))
     expect(
@@ -292,6 +319,15 @@ describe("Standard JSON Schema — input and output", () => {
     expect(() =>
       convertToJsonSchema(
         { type: "optional", wrapped: { type: "unknown" }, default: [undefined] },
+        "input",
+        draft,
+      ),
+    ).toThrow(/round-trip through JSON/)
+    // An OBJECT default whose nested value does not survive JSON (NaN -> null) fails the
+    // structural round-trip check on a key value, not on key count or a scalar/array slot.
+    expect(() =>
+      convertToJsonSchema(
+        { type: "optional", wrapped: { type: "unknown" }, default: { a: Number.NaN } },
         "input",
         draft,
       ),

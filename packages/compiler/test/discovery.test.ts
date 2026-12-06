@@ -218,6 +218,18 @@ describe("discoverSchemas — Infer alias markers", () => {
     expect(schemas).toHaveLength(0)
   })
 
+  it("ignores an Infer alias whose typeof target is a qualified (dotted) name", () => {
+    // `typeof schemas.user` is a qualified entity name, not a bare identifier, so the
+    // Infer marker has no single schema name to bind (discovery.ts 372-375). It is
+    // skipped rather than mis-bound to a partial name.
+    const src = `
+      const schemas = { user: {} as object }
+      export type User = Infer<typeof schemas.user>
+    `
+    const { schemas } = discoverSchemas("a.ts", src)
+    expect(schemas).toHaveLength(0)
+  })
+
   it("ignores a bare exported type alias with no annotation match", () => {
     const src = `
       export type Plain = string
@@ -748,5 +760,19 @@ describe("discoverSchemas — imports and callees that are not schema sources", 
     const { schemas, diagnostics } = discoverSchemas("b.ts", src)
     expect(diagnostics).toHaveLength(0)
     expect(schemas.map((s) => s.name)).toEqual(["real"])
+  })
+
+  it("does not discover a member call whose chain is NOT rooted at any identifier", () => {
+    // `"hello".toUpperCase()` is a member call whose base is a string literal, not an
+    // identifier, so the callee chain bottoms out with no root name (discovery.ts
+    // 207 → 239). It is skipped; the genuine `object(...)` schema is still discovered.
+    const src = `
+      import { object, string } from "@tskm/core"
+      export const greeting = "hello".toUpperCase()
+      export const userSchema = object({ name: string() })
+    `
+    const { schemas, diagnostics } = discoverSchemas("b.ts", src)
+    expect(diagnostics).toHaveLength(0)
+    expect(schemas.map((s) => s.name)).toEqual(["userSchema"])
   })
 })

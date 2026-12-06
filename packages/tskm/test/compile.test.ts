@@ -406,6 +406,96 @@ function collisionProbe(
 }
 
 /**
+ * A schema that carries a genuine native `reference` (so `compile` dispatches to the matching
+ * `compileX`) but is MISSING the structural field that `compileX` reads — `entries` for object,
+ * `item` for array, `wrapped` for optional/nullish, or an `undefined` child under `entries`.
+ * Every schema built through the public factory API always has that field, so these guards are
+ * reached only by a malformed/forged native-identity schema. The contract is that `compileX`
+ * must NOT crash on the missing field: it falls back to the schema's own `~run`, staying
+ * byte-identical to the interpreter (which also runs `~run`). This `~run` is a real validator
+ * (accepts only the string `"ok"`) so the parity assertion proves the fallback actually ran it.
+ */
+function forgedNative(
+  reference: unknown,
+  structural: Record<string, unknown>,
+): BaseSchema<unknown, unknown> {
+  const schema: BaseSchema<unknown, unknown> = {
+    kind: "schema",
+    type: "forged_native",
+    reference: reference as BaseSchema<unknown, unknown>["reference"],
+    expects: '"ok"',
+    async: false,
+    ...structural,
+    get "~standard"(): never {
+      throw new Error("~standard is unused in this test")
+    },
+    "~run"(dataset) {
+      const out = dataset as { value: unknown; typed?: boolean; issues?: Issue[] }
+      if (out.value === "ok") {
+        out.typed = true
+        return out as OutputDataset<unknown>
+      }
+      out.typed = false
+      out.issues = [
+        {
+          kind: "schema",
+          type: "forged_native",
+          expected: '"ok"',
+          received: String(out.value),
+          message: "forged native ~run rejects",
+          input: out.value,
+        },
+      ]
+      return out as OutputDataset<unknown>
+    },
+  }
+  return schema
+}
+
+describe("safeParseCompiled — native dispatch with a missing structural field falls back to ~run", () => {
+  it("object without `entries` runs its own ~run instead of crashing", () => {
+    const schema = forgedNative(object, {})
+    expect(safeParseCompiled(schema, "ok").success).toBe(true)
+    expect(safeParseCompiled(schema, "bad").success).toBe(false)
+    expectParity(schema, "ok")
+    expectParity(schema, "bad")
+  })
+
+  it("object with an `undefined` child under `entries` falls back for the whole object", () => {
+    // Object.keys sees the `b` key, but its value is undefined — the per-child guard trips.
+    const schema = forgedNative(object, { entries: { a: string(), b: undefined } })
+    expect(safeParseCompiled(schema, "ok").success).toBe(true)
+    expect(safeParseCompiled(schema, "bad").success).toBe(false)
+    expectParity(schema, "ok")
+    expectParity(schema, "bad")
+  })
+
+  it("array without `item` runs its own ~run instead of crashing", () => {
+    const schema = forgedNative(array, {})
+    expect(safeParseCompiled(schema, "ok").success).toBe(true)
+    expect(safeParseCompiled(schema, "bad").success).toBe(false)
+    expectParity(schema, "ok")
+    expectParity(schema, "bad")
+  })
+
+  it("optional without `wrapped` runs its own ~run instead of crashing", () => {
+    const schema = forgedNative(optional, {})
+    expect(safeParseCompiled(schema, "ok").success).toBe(true)
+    expect(safeParseCompiled(schema, "bad").success).toBe(false)
+    expectParity(schema, "ok")
+    expectParity(schema, "bad")
+  })
+
+  it("nullish without `wrapped` runs its own ~run instead of crashing", () => {
+    const schema = forgedNative(nullish, {})
+    expect(safeParseCompiled(schema, "ok").success).toBe(true)
+    expect(safeParseCompiled(schema, "bad").success).toBe(false)
+    expectParity(schema, "ok")
+    expectParity(schema, "bad")
+  })
+})
+
+/**
  * The GENERAL object step (the closure `compileObject` returns when a child is NOT an
  * inlineable native primitive — here a nested `object` child forces code 0) is a distinct
  * code path from the specialized primitive-strip fast paths the parity battery above already

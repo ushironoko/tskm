@@ -1,5 +1,5 @@
-import { chooseRendering } from "../src/resolve.ts"
-import type { ResolvedType } from "../src/tsgo-client.ts"
+import { chooseRendering, resolveSchemas } from "../src/resolve.ts"
+import type { ResolvedType, TsgoClient } from "../src/tsgo-client.ts"
 import { describe, expect, it } from "./test-api.ts"
 
 const OBJECT_FLAGS = 1048576
@@ -80,5 +80,21 @@ describe("chooseRendering — raw/pretty selection", () => {
 
   it("tolerates leading whitespace when detecting the object form", () => {
     expect(chooseRendering(t("  { a: string; }"), t("{ a: string; }"))).toBe("{ a: string; }")
+  })
+})
+
+describe("resolveSchemas — empty schema set", () => {
+  // A client whose every method throws: the empty-schema early return (resolve.ts
+  // 178-181) must produce the empty result WITHOUT building a query artifact or
+  // touching the checker at all.
+  const throwingClient = new Proxy({} as TsgoClient, {
+    get() {
+      throw new Error("the checker must not be touched for an empty schema set")
+    },
+  })
+
+  it("returns an empty result and never touches the checker when there are no schemas", () => {
+    const result = resolveSchemas(throwingClient, "/project/src/schema.ts", [])
+    expect(result).toEqual({ resolved: [], diagnostics: [] })
   })
 })
