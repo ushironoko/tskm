@@ -661,3 +661,28 @@ describe("referenceNamedParts: round-trip fuzz", () => {
     }
   })
 })
+
+describe("referenceNamedParts: malformed bodies", () => {
+  // The brace scanner fails closed on a body whose braces do not balance, and the rewrite
+  // then returns that body exactly as given (see scanBraces / rewriteBody). A valid candidate
+  // is present so the rewrite pass actually runs over the malformed entry.
+  it("leaves a body with an unbalanced extra closing brace untouched", () => {
+    const broken = "{ a: string } }"
+    expect(
+      rewrite([
+        ["Address", ADDRESS],
+        ["Broken", broken],
+      ]),
+    ).toEqual([ADDRESS, broken])
+  })
+
+  it("leaves a body whose closing brace has no opener untouched", () => {
+    const broken = "Record<string, number> }"
+    expect(
+      rewrite([
+        ["Address", ADDRESS],
+        ["Broken", broken],
+      ]),
+    ).toEqual([ADDRESS, broken])
+  })
+})

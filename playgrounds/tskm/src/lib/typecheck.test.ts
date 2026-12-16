@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test"
+import { afterEach, expect, mock, test } from "bun:test"
 import {
   createTypecheckInputText,
   fetchInputTypecheck,
@@ -341,4 +341,75 @@ test("browser typecheck rethrows an unexpected worker error", async () => {
   await expect(typecheckInputInBrowser(`string()`, '"x"')).rejects.toThrow(
     "some unexpected worker failure",
   )
+})
+
+// The endpoint flag (`hasTypecheckEndpoint`) is captured once at module load from
+// import.meta.env, which bun resolves from process.env. Re-importing with the env set and a
+// cache-busting query yields a fresh module whose endpoint branch is live, so the
+// server-backed typecheck path can be asserted deterministically.
+const originalFetch = globalThis.fetch
+
+async function loadWithEndpointEnabled(): Promise<typeof import("./typecheck.ts")> {
+  process.env.VITE_TSKM_PLAYGROUND_API = "1"
+  return (await import(
+    `./typecheck.ts?endpoint=${crypto.randomUUID()}`
+  )) as typeof import("./typecheck.ts")
+}
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+  delete process.env.VITE_TSKM_PLAYGROUND_API
+})
+
+test("fetchInputTypecheck posts to the endpoint and maps a ready response", async () => {
+  const mod = await loadWithEndpointEnabled()
+  let posted: { url: string; method?: string; body?: string } | undefined
+  const diagnostics = [
+    {
+      code: 2322,
+      category: "error",
+      message: "Type 'string' is not assignable to type 'number'.",
+      startOffset: 1,
+      endOffset: 4,
+      line: 0,
+      column: 1,
+      endLine: 0,
+      endColumn: 4,
+    },
+  ]
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    posted = { url, method: init?.method, body: init?.body as string }
+    return new Response(JSON.stringify({ ok: true, diagnostics }), { status: 200 })
+  }) as typeof fetch
+
+  const state = await mod.fetchInputTypecheck(`number()`, `"x"`, new AbortController().signal)
+
+  expect(posted?.url).toBe("/__tskm_playground/typecheck")
+  expect(posted?.method).toBe("POST")
+  expect(JSON.parse(posted?.body ?? "{}")).toEqual({ schemaSource: "number()", inputSource: '"x"' })
+  expect(state.status).toBe("ready")
+  expect(state.diagnostics).toEqual(diagnostics)
+})
+
+test("fetchInputTypecheck maps a failed result to an error state, defaulting diagnostics", async () => {
+  const mod = await loadWithEndpointEnabled()
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ ok: false, message: "checker crashed" }), {
+      status: 200,
+    })) as typeof fetch
+
+  const state = await mod.fetchInputTypecheck(`string()`, `"x"`, new AbortController().signal)
+
+  expect(state.status).toBe("error")
+  expect(state.message).toBe("checker crashed")
+  expect(state.diagnostics).toEqual([])
+})
+
+test("fetchInputTypecheck throws when the endpoint returns a non-ok HTTP status", async () => {
+  const mod = await loadWithEndpointEnabled()
+  globalThis.fetch = (async () => new Response("down", { status: 500 })) as typeof fetch
+
+  await expect(
+    mod.fetchInputTypecheck(`string()`, `"x"`, new AbortController().signal),
+  ).rejects.toThrow("typecheck endpoint returned 500")
 })

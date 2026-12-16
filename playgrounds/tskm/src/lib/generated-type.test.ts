@@ -184,3 +184,80 @@ test("fetchGeneratedType resolves to a ready state on a successful generation re
     expect(state.status).toBe("fallback")
   }
 })
+
+// The endpoint flag (`hasGenerationEndpoint`) is captured once at module load from
+// import.meta.env, which bun resolves from process.env. Re-importing the module with the env
+// set and a cache-busting query gives a fresh instance whose endpoint branch is live, so the
+// network-backed behaviour can be asserted deterministically rather than only opportunistically.
+async function loadWithEndpointEnabled(): Promise<typeof import("./generated-type.ts")> {
+  process.env.VITE_TSKM_PLAYGROUND_API = "1"
+  return (await import(
+    `./generated-type.ts?endpoint=${crypto.randomUUID()}`
+  )) as typeof import("./generated-type.ts")
+}
+
+afterEach(() => {
+  delete process.env.VITE_TSKM_PLAYGROUND_API
+})
+
+test("fetchGeneratedType posts to the endpoint and maps a successful response to a ready state", async () => {
+  const mod = await loadWithEndpointEnabled()
+  let posted: { url: string; method?: string; body?: string } | undefined
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    posted = { url, method: init?.method, body: init?.body as string }
+    return new Response(
+      JSON.stringify({ ok: true, content: "export type User = string", diagnostics: ["note"] }),
+      { status: 200 },
+    )
+  }) as typeof fetch
+
+  const state = await mod.fetchGeneratedType(`string()`, new AbortController().signal)
+
+  expect(posted?.url).toBe("/__tskm_playground/typegen")
+  expect(posted?.method).toBe("POST")
+  expect(JSON.parse(posted?.body ?? "{}")).toEqual({ schemaSource: "string()" })
+  expect(state.status).toBe("ready")
+  expect(state.content).toBe("export type User = string")
+  expect(state.label).toBe("success")
+  expect(state.diagnostics).toEqual(["note"])
+})
+
+test("fetchGeneratedType defaults diagnostics to an empty list on a success response", async () => {
+  const mod = await loadWithEndpointEnabled()
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ ok: true, content: "export type X = number" }), {
+      status: 200,
+    })) as typeof fetch
+
+  const state = await mod.fetchGeneratedType(`number()`, new AbortController().signal)
+
+  expect(state.status).toBe("ready")
+  expect(state.diagnostics).toEqual([])
+})
+
+test("fetchGeneratedType throws when the endpoint returns a non-ok HTTP status", async () => {
+  const mod = await loadWithEndpointEnabled()
+  globalThis.fetch = (async () => new Response("boom", { status: 503 })) as typeof fetch
+
+  await expect(mod.fetchGeneratedType(`string()`, new AbortController().signal)).rejects.toThrow(
+    "tskm gen endpoint returned 503",
+  )
+})
+
+test("fetchGeneratedType maps a failed generation result to an error state with fallback content", async () => {
+  const mod = await loadWithEndpointEnabled()
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ ok: false, message: "type too complex" }), {
+      status: 200,
+    })) as typeof fetch
+
+  // The schema still compiles locally, so the error state carries the compiled fallback type
+  // as a usable preview alongside the endpoint's failure message.
+  const state = await mod.fetchGeneratedType(`string()`, new AbortController().signal)
+
+  expect(state.status).toBe("error")
+  expect(state.label).toBe("preview")
+  expect(state.message).toBe("type too complex")
+  expect(state.content).toContain("export type PlaygroundOutput = string")
+  expect(state.diagnostics).toEqual([])
+})

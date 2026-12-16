@@ -303,6 +303,16 @@ describe("Standard JSON Schema — input and output", () => {
         draft,
       ),
     ).toThrow(/round-trip through JSON/)
+    // Same key count on both sides, but a nested value that does not survive JSON.stringify:
+    // `Date` serialises to a string, so the parsed object differs from the original at the key,
+    // which the deep per-key comparison must catch (not the key-count or top-level checks above).
+    expect(() =>
+      convertToJsonSchema(
+        { type: "optional", wrapped: { type: "unknown" }, default: { a: new Date(0) } },
+        "input",
+        draft,
+      ),
+    ).toThrow(/round-trip through JSON/)
     expect(() =>
       convertToJsonSchema(
         { type: "fallback", wrapped: { type: "string" }, fallback: undefined },
