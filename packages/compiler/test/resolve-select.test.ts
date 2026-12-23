@@ -1,5 +1,10 @@
-import { chooseRendering } from "../src/resolve.ts"
-import type { ResolvedType } from "../src/tsgo-client.ts"
+import {
+  chooseRendering,
+  queryArtifact,
+  resolveRegisteredQuery,
+  resolveSchemas,
+} from "../src/resolve.ts"
+import type { ResolvedType, TsgoClient } from "../src/tsgo-client.ts"
 import { describe, expect, it } from "./test-api.ts"
 
 const OBJECT_FLAGS = 1048576
@@ -80,5 +85,33 @@ describe("chooseRendering — raw/pretty selection", () => {
 
   it("tolerates leading whitespace when detecting the object form", () => {
     expect(chooseRendering(t("  { a: string; }"), t("{ a: string; }"))).toBe("{ a: string; }")
+  })
+})
+
+describe("queryArtifact / resolveSchemas — no schemas is a no-op", () => {
+  // The checker is never consulted when there is nothing to resolve: the client must stay
+  // untouched (so a caller can pass none), and no query file is described for writing.
+  const unusedClient = {
+    get executed() {
+      throw new Error("the tsgo client must not be touched when there are no schemas")
+    },
+  } as unknown as TsgoClient
+
+  it("returns null when there are no schemas to build a query for", () => {
+    expect(queryArtifact("/proj/src/account.schema.ts", [])).toBeNull()
+  })
+
+  it("resolveSchemas short-circuits to an empty result without touching the client", () => {
+    expect(resolveSchemas(unusedClient, "/proj/src/account.schema.ts", [])).toEqual({
+      resolved: [],
+      diagnostics: [],
+    })
+  })
+
+  it("resolveRegisteredQuery short-circuits to an empty result without touching the client", () => {
+    expect(resolveRegisteredQuery(unusedClient, "/proj/src/account.schema.ts", [])).toEqual({
+      resolved: [],
+      diagnostics: [],
+    })
   })
 })

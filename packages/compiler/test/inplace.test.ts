@@ -189,6 +189,29 @@ describe("collectInplaceTargets", () => {
     expect(targets.length).toBe(1)
     expect(targets[0]?.typeName).toBe("User")
   })
+
+  it("dedupes two aliases that share a typeName, keeping the first", () => {
+    // Discovery can surface the same typeName twice (e.g. `export const UserSchema` plus
+    // `export type User = Infer<...>`). The first wins; the second is dropped so the in-place
+    // pass never emits one region twice.
+    const mk = (name: string, typeName: string): DiscoveredSchema => ({
+      name,
+      typeName,
+      origin: "alias",
+      recursive: false,
+      capability: tskmCapability(false),
+    })
+
+    const { targets } = collectInplaceTargets("", [
+      mk("userSchema", "User"),
+      mk("userAlias", "User"),
+      mk("postSchema", "Post"),
+    ])
+
+    expect(targets.map((t) => t.typeName)).toEqual(["User", "Post"])
+    // The first declaration of the shared typeName is the one kept.
+    expect(targets[0]?.name).toBe("userSchema")
+  })
 })
 
 describe("collectInplaceTargets — structural sentinel validation", () => {

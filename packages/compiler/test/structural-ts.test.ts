@@ -476,3 +476,54 @@ describe("schemaToTypeString — keyed record (#19)", () => {
     ).toBe('{ [K in "a" | "b"]?: number }')
   })
 })
+
+describe("schemaToTypeString — degenerate and edge shapes", () => {
+  it("renders an empty picklist, union, and discriminated union as never", () => {
+    // No members means no inhabitant, which is exactly `never` in TypeScript — not an empty
+    // union that would fail to parse.
+    expect(walk({ kind: "schema", type: "picklist", options: [] }).typeString).toBe("never")
+    expect(walk({ kind: "schema", type: "union", options: [] }).typeString).toBe("never")
+    expect(walk({ kind: "schema", type: "discriminated_union", options: [] }).typeString).toBe(
+      "never",
+    )
+  })
+
+  it("omits the trailing member semicolons when checkerSpelling is off", () => {
+    const schema = { kind: "schema", type: "object", entries: { a: s.string() } }
+    // Default spelling mirrors the checker: each member ends in `;`.
+    expect(schemaToTypeString(schema, { rootName: "Root", typeNames: new Map() }).typeString).toBe(
+      "{ a: string; }",
+    )
+    // The legacy spelling drops them.
+    expect(
+      schemaToTypeString(schema, {
+        rootName: "Root",
+        typeNames: new Map(),
+        checkerSpelling: false,
+      }).typeString,
+    ).toBe("{ a: string }")
+  })
+
+  it("skips a non-object pipe item instead of letting it break the walk", () => {
+    // A stray non-object entry in a pipe (e.g. a malformed runtime shape) is ignored; the
+    // base type still renders and the real validation item is still applied.
+    const schema = {
+      kind: "schema",
+      type: "string",
+      pipe: [s.string(), 42, minLength(2)],
+    }
+    expect(walk(schema).typeString).toBe("string")
+  })
+
+  it("does not mis-scan an escaped quote inside a string-literal array item", () => {
+    // The compound-detector walks string literals so a `|`/`&` inside one never triggers
+    // parentheses. An escaped quote must advance past both characters so the closing quote is
+    // found correctly and the array suffix lands outside the literal.
+    const schema = {
+      kind: "schema",
+      type: "array",
+      item: { kind: "schema", type: "literal", literal: 'a"b' },
+    }
+    expect(walk(schema).typeString).toBe('"a\\"b"[]')
+  })
+})

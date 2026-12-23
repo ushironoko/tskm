@@ -6,6 +6,7 @@ import {
   emitSidecar,
   reindentType,
   renderSidecar,
+  renderStaticJsonSchemaConsts,
   sidecarPath,
 } from "../src/emit.ts"
 import type { ResolvedSchema } from "../src/resolve.ts"
@@ -168,6 +169,41 @@ describe("reindentType — collapses blank lines and trailing whitespace", () =>
     for (const line of out.split("\n")) {
       expect(line).toBe(line.replace(/\s+$/, ""))
     }
+  })
+
+  it("does not treat a `[` with no matching `]` as an index signature", () => {
+    // An unbalanced `[` that never closes makes the bracket-matcher return -1; the reindenter
+    // must fall back to the ordinary break-and-indent rather than slice a span that runs off
+    // the end of the text.
+    const out = reindentType("[key: string")
+    // The malformed `[` opened a new indent level instead of collapsing to an inline `[…]`.
+    expect(out).toBe("[\n  key: string")
+  })
+})
+
+describe("renderStaticJsonSchemaConsts", () => {
+  it("emits one `<name>JsonSchema` const per binding that has a schema cell", () => {
+    const out = renderStaticJsonSchemaConsts(
+      [{ exportName: "userSchema", docs: { "draft-07": { output: { type: "string" } } } }],
+      false,
+    )
+    expect(out).toContain(
+      'export const userSchemaJsonSchema = {"draft-07":{"output":{"type":"string"}}} as const',
+    )
+  })
+
+  it("skips a binding whose docs carry no input or output cell", () => {
+    // `hasJsonSchemaCell` is false for empty docs, so the binding contributes nothing and the
+    // whole render collapses to an empty string rather than an empty `as const`.
+    expect(renderStaticJsonSchemaConsts([{ exportName: "userSchema", docs: {} }], false)).toBe("")
+  })
+
+  it("skips a binding whose export name is not a valid identifier", () => {
+    const out = renderStaticJsonSchemaConsts(
+      [{ exportName: "1-bad", docs: { "draft-07": { output: { type: "string" } } } }],
+      false,
+    )
+    expect(out).toBe("")
   })
 })
 

@@ -216,6 +216,35 @@ describe("Standard JSON Schema — representable schemas", () => {
     expect(output(lazy(() => string()))).toEqual({ type: "string" })
   })
 
+  it("emits one shared $def when the same recursive schema is referenced twice", () => {
+    // The cycle guard keys defs by schema identity, so a recursive node reached from two
+    // sibling properties is hoisted once and both sites resolve to the same $ref — not two
+    // duplicated definitions.
+    const category = recursive((self) => object({ name: string(), children: array(self) }))
+    const result = output(object({ a: category, b: category }))
+    expect(result.properties).toEqual({
+      a: { $ref: "#/$defs/recursive" },
+      b: { $ref: "#/$defs/recursive" },
+    })
+    expect(Object.keys(result.$defs as Record<string, unknown>)).toEqual(["recursive"])
+  })
+
+  it("rejects a default object whose property does not round-trip through JSON", () => {
+    // The default survives JSON.stringify (a Date serializes to an ISO string), but the
+    // parsed value no longer equals the original: the nested property is a string where the
+    // source held a Date. The per-key equality walk must catch that and refuse the default
+    // rather than emit one that silently changed type.
+    expect(() =>
+      convertToJsonSchema(
+        { type: "optional", wrapped: { type: "unknown" }, default: { when: new Date(0) } },
+        "input",
+        draft,
+      ),
+    ).toThrow(
+      "tskm: cannot represent a default value in JSON Schema: the value does not round-trip through JSON",
+    )
+  })
+
   it("names a hoisted cycle from libraryOptions.name", () => {
     const category = recursive((self) => object({ name: string(), children: array(self) }))
     expect(

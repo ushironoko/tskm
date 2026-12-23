@@ -331,6 +331,19 @@ describe("referenceNamedParts: literal spans and boundaries", () => {
       ])[2],
     ).toBe("{ s: Pair }")
   })
+
+  it("leaves a body with unbalanced braces untouched", () => {
+    // A trailing `}` with no matching `{` makes the brace scan fail; the rewriter must then
+    // return that body exactly as given rather than throw or produce a partial rewrite. A
+    // valid candidate sits alongside it so the pass runs instead of short-circuiting.
+    const broken = "{ a: string } extra }"
+    expect(
+      rewrite([
+        ["Addr", "{ street: string }"],
+        ["Broken", broken],
+      ]),
+    ).toEqual(["{ street: string }", broken])
+  })
 })
 
 describe("referenceNamedParts: reserved names", () => {

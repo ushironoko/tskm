@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test"
-import { measureStaticJsonSchemaBundles } from "../../../bench/json-schema-static-size.ts"
+import {
+  type BundleMeasure,
+  measureStaticJsonSchemaBundles,
+  renderSizeReport,
+} from "../../../bench/json-schema-static-size.ts"
 
 describe("static JSON Schema bundle", () => {
   it("does not include the runtime walker after esbuild minify", async () => {
@@ -21,4 +25,34 @@ describe("static JSON Schema bundle", () => {
       }
     }
   }, 30_000)
+})
+
+describe("renderSizeReport", () => {
+  const rows: BundleMeasure[] = [
+    { label: "source static", minifyBytes: 100, gzipBytes: 80, containsConvert: false },
+    { label: "source runtime", minifyBytes: 300, gzipBytes: 200, containsConvert: true },
+  ]
+
+  it("renders a table row per measure and marks which bundle carries the walker", () => {
+    const report = renderSizeReport(rows)
+    expect(report).toContain("| entry | minify bytes | gzip bytes | contains `convert.ts` |")
+    // The static row reports no walker; the runtime row reports it — the whole point of the bench.
+    expect(report).toContain("| source static | 100 | 80 | no |")
+    expect(report).toContain("| source runtime | 300 | 200 | yes |")
+  })
+
+  it("reports the runtime−static gzip delta when both source rows are present", () => {
+    // 200 (runtime) − 80 (static) = 120 bytes of walker weight.
+    expect(renderSizeReport(rows)).toContain("Source gzip delta (runtime − static): 120 bytes.")
+  })
+
+  it("omits the delta line when a source row is missing", () => {
+    // With only a dist row, the source pair cannot be found, so the delta is undefined and the
+    // report must not fabricate one.
+    const report = renderSizeReport([
+      { label: "dist static", minifyBytes: 10, gzipBytes: 8, containsConvert: false },
+    ])
+    expect(report).toContain("| dist static | 10 | 8 | no |")
+    expect(report).not.toContain("Source gzip delta")
+  })
 })

@@ -495,6 +495,92 @@ describe("schemaToJsonSchema — unrepresentable types fail by default", () => {
   })
 })
 
+describe("schemaToJsonSchema — structurally malformed nodes are reported, not thrown", () => {
+  // The walker crosses a package boundary and sees runtime objects, so a container whose
+  // shape field is the wrong type must degrade to the `{}` placeholder plus a precise
+  // diagnostic rather than crash. Each case names the field the walker guards.
+  it("reports a picklist whose options is not an array", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "picklist", options: "nope" },
+      {
+        rootName: "Root",
+      },
+    )
+    expect(r.schema).toEqual({})
+    expect(r.errors).toEqual([
+      'Root: cannot convert schema type "picklist" to JSON Schema: options is not an array.',
+    ])
+  })
+
+  it("reports an array whose item is not a schema object", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "array", item: "nope" },
+      {
+        rootName: "Root",
+      },
+    )
+    expect(r.schema).toEqual({})
+    expect(r.errors).toEqual([
+      'Root: cannot convert schema type "array" to JSON Schema: item is not a schema.',
+    ])
+  })
+
+  it("reports a record whose value is not a schema object", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "record", value: 42 },
+      {
+        rootName: "Root",
+      },
+    )
+    expect(r.schema).toEqual({})
+    expect(r.errors).toEqual([
+      'Root: cannot convert schema type "record" to JSON Schema: value is not a schema.',
+    ])
+  })
+
+  it("reports a discriminated union whose options is not an array", () => {
+    const r = schemaToJsonSchema(
+      { kind: "schema", type: "discriminated_union", options: 5 },
+      { rootName: "Root" },
+    )
+    expect(r.schema).toEqual({})
+    expect(r.errors).toEqual([
+      'Root: cannot convert schema type "discriminated_union" to JSON Schema: options is not an array.',
+    ])
+  })
+
+  it("reports a pipe whose base is not a schema object", () => {
+    const r = schemaToJsonSchema(
+      {
+        kind: "schema",
+        type: "string",
+        pipe: [42, { kind: "validation", type: "min_length", requirement: 2 }],
+      },
+      { rootName: "Root" },
+    )
+    expect(r.schema).toEqual({})
+    expect(r.errors).toEqual(["Root: cannot convert a pipe whose base is not a schema object."])
+  })
+
+  it("names the kind of a null numeric requirement that cannot become a keyword", () => {
+    // valueKind reports `null` distinctly from an object, so the diagnostic reads naturally.
+    const r = schemaToJsonSchema(
+      {
+        kind: "schema",
+        type: "number",
+        pipe: [
+          { kind: "schema", type: "number" },
+          { kind: "validation", type: "min_value", requirement: null },
+        ],
+      },
+      { rootName: "Root" },
+    )
+    expect(r.errors).toEqual([
+      'Root: cannot convert pipe item "min_value" to JSON Schema: its requirement is of type null, not a finite number, so it has no minimum keyword.',
+    ])
+  })
+})
+
 describe("schemaToJsonSchema — templateLiteral and discriminatedUnion (#18, #15)", () => {
   it("templateLiteral maps to a string with a pattern and a vendor extension", () => {
     const tmpl = {

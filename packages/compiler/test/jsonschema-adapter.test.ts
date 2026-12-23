@@ -150,6 +150,23 @@ describe("schemaToJsonSchemaViaAdapter — a vendor conversion failure is reject
     expect(outcome.errors[0]).toContain("bun add -D @valibot/to-json-schema")
   })
 
+  it("rejects when @valibot/to-json-schema resolves but exports no toJsonSchema (DI seam)", async () => {
+    // The package is present (the import resolves) but its shape is wrong — a broken or
+    // incompatible build. The adapter must fail closed with a precise reason rather than call
+    // `undefined` as a function.
+    const outcome = await schemaToJsonSchemaViaAdapter(
+      v.object({ a: v.string() }),
+      ctx({
+        rootName: "Doc",
+        importModule: (specifier) =>
+          specifier === "@valibot/to-json-schema" ? Promise.resolve({}) : import(specifier),
+      }),
+    )
+    expect(outcome.kind).toBe("rejected")
+    if (outcome.kind !== "rejected") return
+    expect(outcome.errors[0]).toContain('"@valibot/to-json-schema" has no toJsonSchema export')
+  })
+
   it("rejects an allowed vendor that has no converter, naming the vendor", async () => {
     const fake = {
       "~standard": { version: 1, vendor: "mystery", validate: () => ({ value: 1 }) },
@@ -215,6 +232,16 @@ describe("schemaToJsonSchemaViaAdapter — non-finite numbers in vendor schemas"
       const outcome = await schemaToJsonSchemaViaAdapter(schema, ctx())
       expect(outcome.kind).toBe("rejected")
     }
+  })
+
+  it("converts a zod enum, whose members the non-finite guard inspects and admits", async () => {
+    // The guard reads zod's enum `entries` to check each member; string members are finite,
+    // so the enum converts cleanly. This exercises the enum arm of the guard, distinct from
+    // the literal and numeric-bound arms above.
+    const outcome = await schemaToJsonSchemaViaAdapter(z.enum(["a", "b"]), ctx())
+    expect(outcome.kind).toBe("converted")
+    if (outcome.kind !== "converted") return
+    expect(outcome.schema).toMatchObject({ enum: ["a", "b"] })
   })
 
   it("still converts finite zod literals and bounds unchanged", async () => {
