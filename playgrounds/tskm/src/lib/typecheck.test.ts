@@ -342,3 +342,86 @@ test("browser typecheck rethrows an unexpected worker error", async () => {
     "some unexpected worker failure",
   )
 })
+
+// The typecheck endpoint is gated by import.meta.env at module load and is off in the test env,
+// so the static import above only ever takes the in-browser path. Re-importing the module with
+// the endpoint forced on (a query suffix forces a fresh evaluation that re-reads the env) lets us
+// exercise the real network branch: the request shape, the non-OK guard, and the result mapping.
+async function loadWithEndpoint(): Promise<typeof import("./typecheck.ts")> {
+  process.env.VITE_TSKM_PLAYGROUND_API = "1"
+  try {
+    return (await import("./typecheck.ts?endpoint-on")) as typeof import("./typecheck.ts")
+  } finally {
+    delete process.env.VITE_TSKM_PLAYGROUND_API
+  }
+}
+
+const originalFetch = globalThis.fetch
+
+test("fetchInputTypecheck posts both sources and maps a successful response to a ready state", async () => {
+  const mod = await loadWithEndpoint()
+  const diagnostics = [
+    {
+      code: 2322,
+      category: "error",
+      message: "Type 'string' is not assignable to type 'number'.",
+      startOffset: 0,
+      endOffset: 3,
+      line: 1,
+      column: 1,
+      endLine: 1,
+      endColumn: 4,
+    },
+  ]
+  let seen: { url: unknown; init: RequestInit | undefined } | undefined
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    seen = { url, init }
+    return new Response(JSON.stringify({ ok: true, diagnostics }), { status: 200 })
+  }) as typeof fetch
+
+  try {
+    const state = await mod.fetchInputTypecheck(`string()`, '"x"', new AbortController().signal)
+
+    expect(seen?.url).toBe("/__tskm_playground/typecheck")
+    expect(seen?.init?.method).toBe("POST")
+    expect(JSON.parse(String(seen?.init?.body))).toEqual({
+      schemaSource: "string()",
+      inputSource: '"x"',
+    })
+    expect(state).toEqual({ status: "ready", diagnostics })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("fetchInputTypecheck throws when the typecheck endpoint responds with a non-OK status", async () => {
+  const mod = await loadWithEndpoint()
+  globalThis.fetch = (async () => new Response("down", { status: 502 })) as typeof fetch
+
+  try {
+    await expect(
+      mod.fetchInputTypecheck(`string()`, '"x"', new AbortController().signal),
+    ).rejects.toThrow("typecheck endpoint returned 502")
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("fetchInputTypecheck maps a typecheck failure to an error state with its message", async () => {
+  const mod = await loadWithEndpoint()
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ ok: false, message: "server exploded" }), {
+      status: 200,
+    })) as typeof fetch
+
+  try {
+    const state = await mod.fetchInputTypecheck(`string()`, '"x"', new AbortController().signal)
+
+    expect(state.status).toBe("error")
+    expect(state.message).toBe("server exploded")
+    // A failure without diagnostics defaults to an empty list rather than undefined.
+    expect(state.diagnostics).toEqual([])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

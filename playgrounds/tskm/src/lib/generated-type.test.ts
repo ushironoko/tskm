@@ -184,3 +184,67 @@ test("fetchGeneratedType resolves to a ready state on a successful generation re
     expect(state.status).toBe("fallback")
   }
 })
+
+// The real generation endpoint is gated by import.meta.env at module load, and it is off in the
+// test env, so the static import above only ever reaches the compiled fallback. Re-importing the
+// module with the endpoint forced on (a query suffix forces a fresh evaluation that re-reads the
+// env) exercises the actual network-response handling: the request shape, the non-OK guard, and
+// the ready/error result mapping.
+async function loadWithEndpoint(): Promise<typeof import("./generated-type.ts")> {
+  process.env.VITE_TSKM_PLAYGROUND_API = "1"
+  try {
+    return (await import("./generated-type.ts?endpoint-on")) as typeof import("./generated-type.ts")
+  } finally {
+    delete process.env.VITE_TSKM_PLAYGROUND_API
+  }
+}
+
+test("fetchGeneratedType posts the schema source and maps a successful response to a ready state", async () => {
+  const mod = await loadWithEndpoint()
+  let seen: { url: unknown; init: RequestInit | undefined } | undefined
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    seen = { url, init }
+    return new Response(
+      JSON.stringify({ ok: true, content: "export type X = string", diagnostics: ["note"] }),
+      { status: 200 },
+    )
+  }) as typeof fetch
+
+  const state = await mod.fetchGeneratedType(`string()`, new AbortController().signal)
+
+  expect(seen?.url).toBe("/__tskm_playground/typegen")
+  expect(seen?.init?.method).toBe("POST")
+  expect(JSON.parse(String(seen?.init?.body))).toEqual({ schemaSource: "string()" })
+  expect(state).toEqual({
+    status: "ready",
+    content: "export type X = string",
+    label: "success",
+    diagnostics: ["note"],
+  })
+})
+
+test("fetchGeneratedType throws when the endpoint responds with a non-OK status", async () => {
+  const mod = await loadWithEndpoint()
+  globalThis.fetch = (async () => new Response("upstream down", { status: 503 })) as typeof fetch
+
+  await expect(mod.fetchGeneratedType(`string()`, new AbortController().signal)).rejects.toThrow(
+    "tskm gen endpoint returned 503",
+  )
+})
+
+test("fetchGeneratedType maps a generation failure to an error state carrying the compiled fallback", async () => {
+  const mod = await loadWithEndpoint()
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ ok: false, message: "could not generate" }), {
+      status: 200,
+    })) as typeof fetch
+
+  const state = await mod.fetchGeneratedType(`string()`, new AbortController().signal)
+
+  expect(state.status).toBe("error")
+  expect(state.label).toBe("preview")
+  expect(state.message).toBe("could not generate")
+  // The error state still shows the best-effort structural fallback for the source.
+  expect(state.content).toContain("export type PlaygroundOutput = string")
+  expect(state.diagnostics).toEqual([])
+})

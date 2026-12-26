@@ -818,3 +818,41 @@ describe("Standard JSON Schema — values JSON cannot carry", () => {
     )
   })
 })
+
+describe("Standard JSON Schema — nested recursive naming and non-JSON object defaults", () => {
+  it("disambiguates a nested distinct cycle and reuses one $def for a schema referenced twice", () => {
+    // `inner` is a distinct recursive() whose default name ("recursive") collides with the
+    // outer cycle's. It is walked while the outer $def is still pending (so hasDef is false and
+    // the collision is caught by the in-flight-names check), then referenced a second time so
+    // the already-hoisted name is reused instead of assigned again.
+    const inner = recursive((self) => object({ me: optional(self) }))
+    const outer = recursive((self) => object({ self_: optional(self), x: inner, y: inner }))
+
+    const schema = output(outer) as {
+      $ref: string
+      $defs: {
+        recursive: { properties: Record<string, unknown> }
+        recursive_2: { properties: Record<string, unknown> }
+      }
+    }
+
+    expect(schema.$ref).toBe("#/$defs/recursive")
+    expect(Object.keys(schema.$defs).sort()).toEqual(["recursive", "recursive_2"])
+    const outerProps = schema.$defs.recursive.properties
+    expect(outerProps.self_).toEqual({ $ref: "#/$defs/recursive" })
+    // Both references to `inner` resolve to the one disambiguated $def.
+    expect(outerProps.x).toEqual({ $ref: "#/$defs/recursive_2" })
+    expect(outerProps.y).toEqual({ $ref: "#/$defs/recursive_2" })
+    expect(schema.$defs.recursive_2.properties.me).toEqual({ $ref: "#/$defs/recursive_2" })
+  })
+
+  it("rejects an object default whose nested value does not round-trip through JSON", () => {
+    // NaN serializes to null, so the parsed object differs from the original at a key — the
+    // deep equality must reject it rather than silently emit a lossy default.
+    expect(() => input(optional(unknown(), { a: Number.NaN }))).toThrow(
+      "tskm: cannot represent a default value in JSON Schema: the value does not round-trip through JSON",
+    )
+    // An object default that round-trips cleanly is still emitted unchanged.
+    expect(input(optional(unknown(), { a: 1, b: "x" }))).toEqual({ default: { a: 1, b: "x" } })
+  })
+})
